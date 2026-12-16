@@ -1,33 +1,22 @@
-# SystemVerilog Processing Engine
+# SystemVerilog Processing Engine — v1 (as submitted, Spring 2025)
 
-A modular processing engine written in SystemVerilog for Digital System Design using HDL (Texas State University, Spring 2026): instruction ROM, register file, an execution-control state machine, a shared 256-bit data bus, and execution units for integer arithmetic and 4×4 matrix operations. Verified with self-written testbenches in Vivado simulation.
+This snapshot is the processing engine as submitted for Digital System Design using HDL at Texas State University (Spring 2025). **For the current version, full documentation and results, see the [main branch](https://github.com/townesbrownt/systemverilog-processing-engine).**
 
-<!-- TODO: block diagram  ->  docs/images/block-diagram.png -->
+## What v1 is
 
-## Architecture
+A bus-based processor: instruction ROM, 14-word × 256-bit main memory, an execution unit, a matrix ALU and an integer ALU, all sharing one 256-bit data bus. The instruction set covers 4×4 matrix multiply, add, subtract, transpose and scale, plus 16-bit integer add, subtract, multiply and divide.
 
-| Module | Role |
-| --- | --- |
-| `instruction_rom` | <!-- TODO --> |
-| `execution_control` | FSM that fetches and decodes instructions, coordinates memory transfers and sequences arithmetic over the shared bus |
-| `int_alu` | <!-- TODO: supported ops --> |
-| `matrix_unit` | 4×4 matrix <!-- TODO: add / multiply / transpose? --> |
-| `top` | <!-- TODO --> |
+- `rtl/Execution.sv`, `rtl/MatrixAlu.sv`, `rtl/IntegerAlu.sv`: my modules
+- `rtl/Instruct.sv`, `rtl/MainMem.sv`, `rtl/Top.sv`, `rtl/testBench.sv`, `rtl/params.vh`: course-provided framework (Mark W. Welker)
+- `docs/images/`: v1 simulation output passing the course memory check
 
-## Instruction set
+## Known issues (fixed in v2)
 
-<!-- TODO: opcode table -->
+v1 passes the course's memory check in simulation. The self-checking test suite added later showed:
 
-## Verification
+1. An internal register used as the second operand returned X (undefined).
+2. Scale-immediate ignored its immediate value (hard-coded ×8).
+3. The execution state machine kept its registers in an `always_comb` block: synthesis inferred 13 latches and a combinational loop, and Stop used `$stop`.
+4. MMult2 / MMult3 were not implemented, and overflow / divide-by-zero were not reported.
 
-Testbenches in `tb/` drive <!-- TODO --> and the waveforms below confirm <!-- TODO -->.
-
-<!-- TODO: annotated waveform  ->  docs/images/waveform.png -->
-
-## Run it
-
-Open `vivado/<project>.xpr` in Vivado <!-- TODO: version -->, or add `rtl/` and `tb/` to a new project, set `tb_top` as the simulation top and run behavioral simulation.
-
-## Tools
-
-SystemVerilog, Xilinx Vivado (simulation, waveform analysis).
+Result: 14 of the final 44 tests pass. Thanks to Justin for debugging help on v1; ChatGPT was also used for troubleshooting.

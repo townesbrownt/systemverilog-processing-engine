@@ -11,6 +11,8 @@
 // v2 changes: operands load only on writes; scale-immediate uses source 2 [0][0]
 // (the execution unit sends the immediate there); MMult2 / MMult3 implemented;
 // overflow and unsupported-opcode reporting; bus driven only while read.
+// v3 change: the result is computed one clock after the opcode is written
+// (Done low in between), taking the bus out of the arithmetic timing path.
 
 module MatrixAlu(Clk, DataBus, address, nRead, nWrite, nReset);
 
@@ -72,27 +74,41 @@ function automatic logic [257:0] compute(input logic [7:0] op, input logic [255:
   compute = {bad, ovf, r};
 endfunction
 
+// v3: the opcode write only latches the opcode. The operation is computed on
+// the next falling edge from registered operands, so the arithmetic gets a
+// full clock period and the bus/decode logic is not in its path.
+logic [7:0] OpReg;
+logic       Pending;
+
 always_ff @(negedge Clk or negedge nReset) begin
   if (!nReset) begin
-    A <= '0; B <= '0; R <= '0;
+    A <= '0; B <= '0; R <= '0; OpReg <= '0; Pending <= 1'b0;
     status <= '0; errors <= '0; DataOut <= '0;
   end
-  else if (Selected) begin
-    if (!nWrite) begin
+  else begin
+    if (Pending) begin
+      logic [257:0] out;
+      out = compute(OpReg, A, B);
+      R       <= out[255:0];
+      status  <= {out[257], 1'b0, out[256], 1'b1};
+      errors  <= errors | {out[257], 1'b0, out[256], 1'b0};
+      Pending <= 1'b0;
+    end
+
+    if (Selected && !nWrite) begin
       case (address[11:0])
         ALU_Source1: begin A <= DataBus; status[StDone] <= 1'b0; end
         ALU_Source2: begin B <= DataBus; status[StDone] <= 1'b0; end
         AluStatusIn: begin
-          logic [257:0] out;
-          out = compute(DataBus[7:0], A, B);
-          R      <= out[255:0];
-          status <= {out[257], 1'b0, out[256], 1'b1};
-          errors <= errors | {out[257], 1'b0, out[256], 1'b0};
+          OpReg   <= DataBus[7:0];
+          Pending <= 1'b1;
+          status  <= 4'b0000;        // Done low until the result is computed
         end
         default: ;
       endcase
     end
-    if (!nRead) begin
+
+    if (Selected && !nRead) begin
       case (address[11:0])
         ALU_Result:   DataOut <= R;
         AluStatusOut: DataOut <= {252'b0, status};

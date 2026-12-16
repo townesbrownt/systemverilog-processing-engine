@@ -7,7 +7,8 @@
 // v3 change: divide is a 16-cycle restoring divider (one quotient bit per
 // clock) instead of a single-cycle combinational divider, which was the
 // design's critical path. Done stays low until the quotient is ready; the
-// execution unit already polls Done, so it needs no changes.
+// execution unit already polls Done, so it needs no changes. Other
+// operations are computed one clock after the opcode write.
 
 module IntegerAlu(Clk, DataBus, address, nRead, nWrite, nReset);
 
@@ -28,6 +29,10 @@ logic [4:0]   steps_left;
 logic [15:0]  rem;        // partial remainder
 logic [15:0]  quo;        // dividend shifting out, quotient shifting in
 
+// Pending single-cycle operation
+logic [7:0]   OpReg;
+logic         Pending;
+
 assign Selected = (address[15:12] == IntAlu);
 
 // One divider step: shift the next dividend bit into the remainder, subtract
@@ -41,6 +46,7 @@ always_ff @(negedge Clk or negedge nReset) begin
     src1 <= '0; src2 <= '0; result <= '0;
     status <= '0; errors <= '0; DataOut <= '0;
     dividing <= 1'b0; steps_left <= '0; rem <= '0; quo <= '0;
+    OpReg <= '0; Pending <= 1'b0;
   end
   else begin
     // Divider runs every clock while busy, whether or not the ALU is addressed.
@@ -60,32 +66,44 @@ always_ff @(negedge Clk or negedge nReset) begin
       end
     end
 
+    // v3: add/sub/mult/bad-opcode results are computed one clock after the
+    // opcode write, from registered operands (same reason as the matrix ALU).
+    if (Pending) begin
+      logic [31:0] wide;
+      logic ovf, bad;
+      ovf = 0; bad = 0; wide = '0;
+      case (OpReg)
+        Iadd:  begin wide = 32'(src1) + 32'(src2); ovf = |wide[31:16]; end
+        Isub:  begin wide = {16'b0, src1 - src2}; ovf = (src2 > src1); end  // borrow
+        Imult: begin wide = 32'(src1) * 32'(src2); ovf = |wide[31:16]; end
+        default: bad = 1;
+      endcase
+      result  <= wide[15:0];
+      status  <= {bad, 1'b0, ovf, 1'b1};
+      errors  <= errors | {bad, 1'b0, ovf, 1'b0};
+      Pending <= 1'b0;
+    end
+
     if (Selected && !nWrite) begin
       case (address[11:0])
         ALU_Source1: begin src1 <= DataBus[15:0]; status[StDone] <= 1'b0; end
         ALU_Source2: begin src2 <= DataBus[15:0]; status[StDone] <= 1'b0; end
         AluStatusIn: begin
-          logic [31:0] wide;
-          logic ovf, dz, bad;
-          ovf = 0; dz = 0; bad = 0; wide = '0;
-          case (DataBus[7:0])
-            Iadd:  begin wide = 32'(src1) + 32'(src2); ovf = |wide[31:16]; end
-            Isub:  begin wide = {16'b0, src1 - src2}; ovf = (src2 > src1); end  // borrow
-            Imult: begin wide = 32'(src1) * 32'(src2); ovf = |wide[31:16]; end
-            Idiv:  dz = (src2 == 0);
-            default: bad = 1;
-          endcase
-          errors <= errors | {bad, dz, ovf, 1'b0};
-          if (DataBus[7:0] == Idiv && !dz) begin
-            // Start the divider; Done stays low until it finishes.
-            dividing   <= 1'b1;
-            steps_left <= 5'd16;
-            rem        <= '0;
-            quo        <= src1;
-            status     <= 4'b0000;
+          status <= 4'b0000;                     // Done low until finished
+          if (DataBus[7:0] == Idiv) begin
+            if (src2 == 0) begin                 // divide by zero: result 0, flagged
+              result <= '0;
+              status <= {1'b0, 1'b1, 1'b0, 1'b1};
+              errors <= errors | 4'b0100;
+            end else begin                       // start the 16-cycle divider
+              dividing   <= 1'b1;
+              steps_left <= 5'd16;
+              rem        <= '0;
+              quo        <= src1;
+            end
           end else begin
-            result <= wide[15:0];                // divide by zero gives 0
-            status <= {bad, dz, ovf, 1'b1};
+            OpReg   <= DataBus[7:0];
+            Pending <= 1'b1;
           end
         end
         default: ;

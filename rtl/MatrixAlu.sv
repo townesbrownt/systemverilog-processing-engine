@@ -9,7 +9,7 @@
 //   Overflow_err               read error bits accumulated since reset
 //
 // v2 changes: operands load only on writes; scale-immediate uses source 2 [0][0]
-// (the execution unit sends the immediate there);
+// (the execution unit sends the immediate there); MMult2 / MMult3 implemented;
 // overflow and unsupported-opcode reporting; bus driven only while read.
 
 module MatrixAlu(Clk, DataBus, address, nRead, nWrite, nReset);
@@ -40,7 +40,7 @@ function automatic logic [257:0] compute(input logic [7:0] op, input logic [255:
   integer rows, inner, cols;
   r = '0; ovf = 0; bad = 0;
   case (op)
-    MMult1: begin
+    MMult1, MMult2, MMult3: begin
       rows  = (op == MMult3) ? 2 : 4;
       inner = (op == MMult2) ? 2 : 4;
       cols  = (op == MMult3) ? 2 : 4;

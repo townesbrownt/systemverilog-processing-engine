@@ -25,8 +25,8 @@ parameter StBadOp    = 3;    // opcode not supported by this ALU (result 0)
 
 // Opcodes
 parameter MMult1     = 8'h00; // 4x4 * 4x4
-parameter MMult2     = 8'h01; // 4x2 * 2x4 -> 4x4 (not implemented yet)
-parameter MMult3     = 8'h02; // 2x4 * 4x2 -> 2x2 (not implemented yet)
+parameter MMult2     = 8'h01; // 4x2 * 2x4 -> 4x4
+parameter MMult3     = 8'h02; // 2x4 * 4x2 -> 2x2 (top-left)
 parameter MAdd       = 8'h03;
 parameter MSub       = 8'h04;
 parameter MTranspose = 8'h05;

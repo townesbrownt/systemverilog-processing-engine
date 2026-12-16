@@ -4,9 +4,9 @@ A small bus-based processor in SystemVerilog that runs integer and 4×4 matrix i
 
 The project has two tagged versions:
 
-- **[`v1`](https://github.com/townesbrownt/systemverilog-processing-engine/tree/v1)** is the design as submitted. It passed the course's memory check in simulation.
-- **[`v2`](https://github.com/townesbrownt/systemverilog-processing-engine/tree/v2)** adds a self-checking test suite, which exposed three bugs and a design that couldn't be synthesized. v2 fixes all of them and adds the two missing matrix operations.
-- **[`v3`](https://github.com/townesbrownt/systemverilog-processing-engine/tree/v3)** uses the Vivado timing reports to remove the two slowest paths, raising the estimated maximum clock from about 27 MHz to about 48 MHz.
+- **[`v1`](https://github.com/townesbrownt/systemverilog-processing-engine/releases/tag/v1)** is the design as submitted. It passed the course's memory check in simulation.
+- **[`v2`](https://github.com/townesbrownt/systemverilog-processing-engine/releases/tag/v2)** adds a self-checking test suite, which exposed three bugs and a design that couldn't be synthesized. v2 fixes all of them and adds the two missing matrix operations.
+- **[`v3`](https://github.com/townesbrownt/systemverilog-processing-engine/releases/tag/v3)** uses the Vivado timing reports to remove the two slowest paths, raising the estimated maximum clock from about 27 MHz to about 48 MHz.
 
 ## Architecture
 

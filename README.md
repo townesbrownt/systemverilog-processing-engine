@@ -6,6 +6,7 @@ The project has two tagged versions:
 
 - **[`v1`](https://github.com/townesbrownt/systemverilog-processing-engine/tree/v1)** is the design as submitted. It passed the course's memory check in simulation.
 - **[`v2`](https://github.com/townesbrownt/systemverilog-processing-engine/tree/v2)** adds a self-checking test suite, which exposed three bugs and a design that couldn't be synthesized. v2 fixes all of them and adds the two missing matrix operations.
+- **[`v3`](https://github.com/townesbrownt/systemverilog-processing-engine/tree/v3)** uses the Vivado timing reports to remove the two slowest paths, raising the estimated maximum clock from about 27 MHz to about 48 MHz.
 
 ## Architecture
 
@@ -29,7 +30,7 @@ Each instruction runs as a fixed sequence of bus transactions:
 
 `Fetch → Decode → Src1 → WrSrc1 → Src2 → WrSrc2 → Start → WaitDone → ReadResult → WriteBack`
 
-The execution unit polls the ALU's status register for a Done bit instead of assuming a fixed latency, so a slower multi-cycle ALU would drop in without changes.
+The execution unit polls the ALU's status register for a Done bit instead of assuming a fixed latency. v3 relies on this: the ALUs compute one clock after the opcode arrives, and division takes 16 clocks, with no change to the execution unit.
 
 ## Instruction set
 
@@ -51,10 +52,10 @@ Matrices are 4×4 arrays of 16-bit elements packed into 256 bits, with element [
 
 ## Verification
 
-`model/isa_model.py` is a Python reference model of the instruction set. On its own it reproduces every value in the instructor's expected-results check. `model/gen_tests.py` writes 43 tests from it:
+`model/isa_model.py` is a Python reference model of the instruction set. On its own it reproduces every value in the instructor's expected-results check. `model/gen_tests.py` writes 44 tests from it:
 
 - the course program
-- one test per opcode, plus divide-by-zero
+- one test per opcode, plus divide-by-zero and divider edge cases
 - directed tests for each bug found in v1
 - MMult2 and MMult3
 - every internal register as source and destination
@@ -64,8 +65,8 @@ Matrices are 4×4 arrays of 16-bit elements packed into 256 bits, with element [
 
 | | Icarus Verilog 12 | Verilator 5.020 | Latches inferred (execution unit) |
 |---|---|---|---|
-| v1 | 13 / 43 | does not compile | 13, plus a combinational loop |
-| v2 | **43 / 43** | **43 / 43** | **0** |
+| v1 | 14 / 44 | does not compile | 13, plus a combinational loop |
+| v2, v3 | **44 / 44** | **44 / 44** | **0** |
 
 ```bash
 scripts/run_tests.sh           # all tests (needs Python 3 and Icarus Verilog)
@@ -84,27 +85,44 @@ The v1 design passed the course's single test program, so its problems only show
 
 v2 rewrites the execution unit as a two-process state machine (`always_ff` for every register, `always_comb` with defaults for control), fixes both datapath bugs, adds the Done handshake and status reporting, and implements MMult2 and MMult3. See the commit history for each change.
 
-## Synthesis
+## Synthesis and timing
 
-`rtl/pe_synth_top.sv` wraps the system with only a clock and reset, and `scripts/vivado_synth.tcl` runs out-of-context synthesis and implementation:
+`rtl/pe_synth_top.sv` wraps the system with only a clock and reset, and `scripts/vivado_synth.tcl` runs out-of-context synthesis, placement and routing, then estimates the maximum clock:
 
 ```
 vivado -mode batch -source scripts/vivado_synth.tcl
 ```
 
-Results for v2 on an Artix-7 (`xc7a35tcpg236-1`) with Vivado 2026.2, placed and routed. Full reports are in [`docs/synthesis/`](docs/synthesis/).
+Results are for an Artix-7 (`xc7a35tcpg236-1`) with Vivado 2026.2, placed and routed against a 100 MHz target. Full reports are in [`docs/synthesis/`](docs/synthesis/).
+
+### Timing, version by version
+
+The bus is half-cycle: the execution unit drives on the rising edge and the other units act on the falling edge. A path from the execution unit into another unit therefore gets only half the clock period.
+
+| Version | Limiting path | Est. max clock |
+|---|---|---:|
+| v2 | Integer ALU's single-cycle 16-bit divider: 36.3 ns, 92 logic levels | ~27 MHz |
+| v3, step 1: 16-cycle restoring divider | Opcode from the instruction register, across the bus, through the matrix ALU's arithmetic, all in a half cycle (14.9 ns in a 5 ns window) | ~33 MHz |
+| **v3: ALUs compute one clock after the opcode write** | Execution-unit control across the bus into the ALU operand registers, half cycle (10.4 ns in a 5 ns window) | **~48 MHz** |
+
+In v3 the matrix ALU's own arithmetic, a 4-term multiply-accumulate through the DSP slices, takes 17.0 ns as a full-cycle path. That would allow about 59 MHz on its own.
+
+### Resources (v3)
 
 | Module | LUTs | Registers | DSP48 |
 |---|---:|---:|---:|
-| Execution unit | 2,534 | 1,577 | 0 |
-| Matrix ALU | 1,552 | 1,100 | 80 |
-| Main memory (14 × 256 bits) | 1,025 | 3,840 | 0 |
-| Integer ALU | 323 | 71 | 1 |
-| **Total** | **5,434 (26%)** | **6,622 (16%)** | **81 (90%)** |
+| Execution unit | 2,268 | 1,576 | 0 |
+| Matrix ALU | 1,809 | 1,038 | 80 |
+| Main memory (14 × 256 bits) | 1,281 | 3,840 | 0 |
+| Integer ALU | 145 | 118 | 1 |
+| **Total** | **5,503 (26%)** | **6,606 (16%)** | **81 (90%)** |
 
-**Timing:** a 100 MHz target is not met. The worst path is 36.3 ns (worst slack −26.3 ns), which puts the maximum clock at about **27 MHz**. That path is the integer ALU's single-cycle 16-bit divider, a chain of 92 logic levels from `src2` to `result`. The matrix multiply alone uses 80 of the part's 90 DSP slices because all 64 products are computed in parallel.
+The matrix multiply uses 80 of the part's 90 DSP slices because all 64 products are computed in parallel.
 
-Because the execution unit already waits on the ALU's Done bit, the next step is to make the divider (and the matrix multiply) multi-cycle. That would raise the clock rate without touching the execution unit.
+### Next steps
+
+- Move the bus to a single clock edge (full-cycle transfers). That removes the half-cycle limit, leaving the matrix multiply-accumulate as the critical path.
+- Pipeline or sequence the matrix multiply, for example one row per clock. This would raise the clock rate and cut DSP use by about 4×. The Done handshake already supports it.
 
 ## Repository layout
 
@@ -114,6 +132,7 @@ Because the execution unit already waits on the ALU's Done bit, the next step is
 | `tb/` | Self-checking testbench |
 | `model/` | Python reference model and test generator |
 | `scripts/` | Test runner and Vivado synthesis script |
+| `docs/synthesis/` | Vivado utilization and timing reports for v2 and v3 |
 | `docs/images/` | v1 simulation output |
 
 ## Credits

@@ -39,10 +39,16 @@ set lines [split [read $fh] "\n"]
 close $fh
 set i [lsearch -regexp $lines {^\s+WNS\(ns\)}]
 if {$i >= 0} { puts [join [lrange $lines $i [expr {$i + 2}]] "\n"] }
-# Max clock: scale the worst path's delay by period/requirement, which also
-# handles half-cycle (rising-to-falling edge) paths.
-set p   [get_timing_paths -max_paths 1 -nworst 1 -setup]
-set wns [get_property SLACK $p]
-set req [get_property REQUIREMENT $p]
-set need [expr {($req - $wns) * 10.0 / $req}]
-puts [format "Worst setup slack %.3f ns on a %.1f ns path -> estimated max clock %.1f MHz" $wns $req [expr {1000.0 / $need}]]
+# Max clock: for each of the worst paths, scale its delay by period/requirement
+# (half-cycle rising-to-falling paths only get half the period), and report
+# the path that needs the longest clock period.
+set need_max 0.0
+set worst_path ""
+foreach p [get_timing_paths -max_paths 200 -nworst 1 -setup] {
+  set req [get_property REQUIREMENT $p]
+  if {$req <= 0} { continue }
+  set need [expr {($req - [get_property SLACK $p]) * 10.0 / $req}]
+  if {$need > $need_max} { set need_max $need; set worst_path $p }
+}
+puts [format "Estimated max clock %.1f MHz (needs a %.2f ns period), limited by:" [expr {1000.0 / $need_max}] $need_max]
+puts "  [get_property STARTPOINT_PIN $worst_path] -> [get_property ENDPOINT_PIN $worst_path]"

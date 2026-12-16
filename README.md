@@ -86,11 +86,25 @@ v2 rewrites the execution unit as a two-process state machine (`always_ff` for e
 
 ## Synthesis
 
-`rtl/pe_synth_top.sv` wraps the system with only a clock and reset, and `scripts/vivado_synth.tcl` runs out-of-context synthesis and implementation for an Artix-7 (`xc7a35tcpg236-1`) at a 100 MHz target:
+`rtl/pe_synth_top.sv` wraps the system with only a clock and reset, and `scripts/vivado_synth.tcl` runs out-of-context synthesis and implementation:
 
 ```
 vivado -mode batch -source scripts/vivado_synth.tcl
 ```
+
+Results for v2 on an Artix-7 (`xc7a35tcpg236-1`) with Vivado 2026.2, placed and routed. Full reports are in [`docs/synthesis/`](docs/synthesis/).
+
+| Module | LUTs | Registers | DSP48 |
+|---|---:|---:|---:|
+| Execution unit | 2,534 | 1,577 | 0 |
+| Matrix ALU | 1,552 | 1,100 | 80 |
+| Main memory (14 × 256 bits) | 1,025 | 3,840 | 0 |
+| Integer ALU | 323 | 71 | 1 |
+| **Total** | **5,434 (26%)** | **6,622 (16%)** | **81 (90%)** |
+
+**Timing:** a 100 MHz target is not met. The worst path is 36.3 ns (worst slack −26.3 ns), which puts the maximum clock at about **27 MHz**. That path is the integer ALU's single-cycle 16-bit divider, a chain of 92 logic levels from `src2` to `result`. The matrix multiply alone uses 80 of the part's 90 DSP slices because all 64 products are computed in parallel.
+
+Because the execution unit already waits on the ALU's Done bit, the next step is to make the divider (and the matrix multiply) multi-cycle. That would raise the clock rate without touching the execution unit.
 
 ## Repository layout
 

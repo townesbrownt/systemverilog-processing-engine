@@ -1,242 +1,205 @@
-//////////////////////////////////////////////////////////////////////////////////
-// Company: 
-// Engineer: 
-// 
-// Create Date: 04/17/2025 11:50:31 AM
-// Design Name: 
-// Module Name: Execution
-// Project Name: 
-// Target Devices: 
-// Tool Versions: 
-// Description: 
-// 
-// Dependencies: 
-// 
-// Revision:
-// Revision 0.01 - File Created
-// Additional Comments:
-// 
-//////////////////////////////////////////////////////////////////////////////////
-
 // Townes Brown-Tomas
+// Execution unit (v2): fetches each instruction, moves its operands to the
+// right ALU over the shared bus, starts the ALU, waits for it to finish, and
+// writes the result back to main memory or an internal register.
+//
+// Structure: one clocked block holds every register; one combinational block
+// decides the next state and drives the bus control signals. Nothing in the
+// combinational block remembers anything between clocks, so it synthesizes
+// to plain logic (no latches).
+//
+// Bus timing (v2):  this unit changes address/nRead/nWrite on the RISING edge.
+// Memories and ALUs act on the FALLING edge. A unit drives read data only
+// while it is addressed and nRead = 0, and this unit captures that data on
+// the NEXT rising edge.
 
-module Execution(Clk,DataBus, address, nRead,nWrite, nReset);
+module Execution(Clk, DataBus, address, nRead, nWrite, nReset);
 
 `include "params.vh"
 
-input logic Clk, nReset;
+input  logic         Clk, nReset;
+output logic [15:0]  address;
+output logic         nRead, nWrite;
+inout  logic [255:0] DataBus;
 
-output logic [15:0] address;
-output logic nRead, nWrite;
+// ---------------------------------------------------------------------------
+// States: one bus transaction (or one decision) per state.
+// ---------------------------------------------------------------------------
+typedef enum logic [3:0] {
+  Fetch,       // read instruction memory at PC
+  Decode,      // Stop? -> Halt, else start on the operands
+  Src1,        // get operand 1 (from memory over the bus, or an internal register)
+  WrSrc1,      // write operand 1 to ALU_Source1
+  Src2,        // get operand 2 (memory, internal register, or the immediate)
+  WrSrc2,      // write operand 2 to ALU_Source2
+  Start,       // write the opcode to AluStatusIn (starts the operation)
+  WaitDone,    // read AluStatusOut until the Done bit is set
+  ReadResult,  // read ALU_Result
+  WriteBack,   // store the result in memory or an internal register
+  Halt         // Stop instruction reached; stay here
+} state_t;
 
-inout logic [255:0] DataBus;
+state_t state, next;
 
-logic ItsMe;
-logic [255:0] InternalReg [3:0];        //temporary registers
-logic [255:0] DataOut;                  //data to be sent to bus
-logic [31:0] IntInst;                   //register to hold instructions
-logic [15:0] InstCount;                 //instruction coutner
-logic [7:0] OpC;                        //opcode from instructions
+// ---------------------------------------------------------------------------
+// Registers (all written ONLY in the always_ff block below)
+// ---------------------------------------------------------------------------
+logic [255:0] InternalReg [4];   // name kept for the testbenches
+logic [31:0]  IntInst;           // current instruction
+logic [3:0]   PC;                // instruction counter (13 instructions max)
+logic [255:0] Operand;           // operand on its way to the ALU
+logic [255:0] Result;            // result on its way to its destination
+logic [3:0]   ErrFlags;          // sticky ALU error bits (see params.vh)
 
-enum {Reset, GetInst, SaveInst, Src1Mem, Src1ALU, ALUWrSrc1, Passive1, 
-      Src2Mem, Src2ALU, ALUWrSrc2, Passive2, OpALU, ALUStart, ResultExec, ALUWait,      //required states
-      ExecMem, ResultPass} state, nextst;
+// Instruction fields: opcode :: dest :: src1 :: src2
+// For dest/src: high nibble 0 = main memory, 1 = internal register; low nibble = index.
+wire [7:0] OpC  = IntInst[31:24];
+wire [7:0] Dest = IntInst[23:16];
+wire [7:0] S1   = IntInst[15:8];
+wire [7:0] S2   = IntInst[7:0];
 
-always_ff @(posedge Clk or negedge nReset) begin            //reset state or move onto the next state
-    if(!nReset)
-        state = Reset;
-    else
-        state = nextst;
-end
+wire S1IsReg   = (S1[7:4]   == RegisterEn);
+wire S2IsReg   = (S2[7:4]   == RegisterEn);
+wire DestIsReg = (Dest[7:4] == RegisterEn);
+wire S2IsImm   = (OpC == MScaleImm);        // src2 byte is the immediate
 
+// Which ALU this instruction uses: opcodes 0x1_ go to the integer ALU.
+wire [3:0] Alu = (OpC[7:4] == 4'h1) ? 4'(IntAlu) : 4'(AluEn);
 
-always_comb begin
-    case(state)
-        Reset : begin                   //reset all values to 0 and move to GetInst
-            DataOut = 256'h0;
-            ItsMe = 0;
-            InternalReg[0] = 'h0;
-            InternalReg[1] = 'h0;
-            InternalReg[2] = 'h0;
-            InternalReg[3] = 'h0;
-            IntInst = 'h0;
-            nRead = 1;
-            nWrite = 1;
-            InstCount = 0;
-                address = 'h0;
-                OpC = 'h00;
-                nextst = GetInst;
-            end
-            
-        GetInst : begin                     //get the instructions from address
-            address [15:12] = InstrMemEn;
-            address [11:0] = InstCount [11:0];
-            nRead = 0;
-            nextst = SaveInst;    
-            end
-        
-        SaveInst : begin                    //save the instructions in IntInst
-            nRead = 1;                      //check to see if its the stop code
-            IntInst = DataBus[31:0];
-            InstCount = InstCount+1;
-            if ( IntInst [31:24] == 'hFF) $stop;
-            else nextst = Src1Mem;
-            end
+logic drive;   // set by the combinational block when this unit drives DataBus
 
-        Src1Mem : begin
-            OpC = IntInst [31:24];                  //if source is internal register place in the location 
-            nextst = Src1ALU;                       //else set memory read.
-            if (IntInst[15:12] == 'h1) begin
-                address [15:12] = ExecuteEn;
-                address [11:0] = IntInst[11:8];
-                DataOut = InternalReg[IntInst[11:8]];
-                end
-            else begin
-                address[15:12] = IntInst[15:12];
-                address[11:0] = IntInst[11:8];
-                nRead = 0;
-            end
-            end
-            
-        Src1ALU : begin                                 //if capture data from bus
-            nextst = ALUWrSrc1;                         //prep nWrite for Alu
-            nWrite = 0;
-            nRead = 1;
-            ItsMe = 1;
-            if (IntInst[15:12] != 'h1) begin
-                DataOut = DataBus;
-            end
-            end
-            
-        ALUWrSrc1 : begin
-            nRead = 1;
-            nextst = Passive1;                  //write to Alu
-            if (IntInst [31:28] == 'h1) begin
-                address[15:12] = IntAlu;
-                address[11:0] = ALU_Source1;
-            end
-            else begin
-                address[15:12] = AluEn;
-                address[11:0] = ALU_Source1;
-            end
-            end
+// ---------------------------------------------------------------------------
+// Clocked block: reset, state register, and every register update
+// ---------------------------------------------------------------------------
+always_ff @(posedge Clk or negedge nReset) begin
+  if (!nReset) begin
+    state    <= Fetch;
+    PC       <= '0;
+    IntInst  <= '0;
+    Operand  <= '0;
+    Result   <= '0;
+    ErrFlags <= '0;
+    for (int i = 0; i < 4; i++) InternalReg[i] <= '0;
+  end
+  else begin
+    state <= next;
 
-        Passive1 : begin                //transition state disable write and move to source 2
-            ItsMe = 0;
-            nWrite = 1;
-            address[11:0] = ALU_Source2;
-            nextst = Src2Mem;
-            end
-            
-        Src2Mem : begin                 //internal or memory fetch
-            OpC = IntInst [31:24];
-            nextst = Src2ALU;
-            if (IntInst[7:4] == 'h1) begin
-                address [15:12] = ExecuteEn;
-                address [11:0] = IntInst[3:0];
-                DataOut = InternalReg[IntInst[3:0]];
-                end
-            else begin
-                address[15:12] = IntInst[7:4];
-                address[11:0] = IntInst[7:0];
-                nRead = 0;
-            end
-            end
-            
-        Src2ALU : begin             //if opcode isnt scale immediate read from memory
-            nextst = ALUWrSrc2;
-            address[15:12] = ExecuteEn;
-            nWrite = 0;
-            nRead = 1;
-            ItsMe = 1;
-            if (OpC [3:0] != MScaleImm) begin
-                DataOut = DataBus;
-            end
-            end
-            
-        ALUWrSrc2 : begin           //second source to Alu
-            nRead = 1;
-            nextst = Passive2;
-            if (IntInst [31:28] == 'h1) begin
-                address[15:12] = IntAlu;
-                address[11:0] = ALU_Source2;
-            end
-            else begin
-                address[15:12] = AluEn;
-                address[11:0] = ALU_Source2;
-            end
-            end
-
-        Passive2 : begin            //wait and move to Alu opcode
-            ItsMe = 0;
-            nWrite = 1;
-            address[15:12] = ExecuteEn;
-            address[11:0] = AluStatusIn;
-            nextst = OpALU;
-            end
-            
-        OpALU : begin                       //set OpC drive Alu
-            ItsMe = 1;
-            DataOut = OpC;
-            nWrite = 0;
-            address [11:0] = AluStatusIn;
-            nextst = ALUStart;
-            if ( IntInst[31:28] == 'h1) 
-                address[15:12] = IntAlu;
-            else
-                address [15:12] = AluEn;
-        end
-        
-        ALUStart: begin         //init alu
-            address[15:12] = (IntInst[31:28] == 4'h1) ? IntAlu : AluEn;
-            address[11:0] = AluStatusOut;
-            nWrite = 1;
-            ItsMe = 0;
-            nextst = ALUWait;
-        end
-
-        ALUWait: begin          //wait and read alu
-            address[15:12] = (IntInst[31:28] == 4'h1) ? IntAlu : AluEn;
-            address[11:0] = ALU_Result;
-            //nRead = 0;
-            nextst = ResultExec;
-        end
-
-        ResultExec: begin       //write result to memory or register
-            address[15:12] = (IntInst[31:28] == 4'h1) ? IntAlu : AluEn;
-            address[11:0] = ALU_Result;
-            //nRead = 0;
-            nextst = ExecMem;
-        end
-
-        ExecMem: begin         //if dest is internal reg store there if not write to memory
-            nRead = 1;
-            if (IntInst[23:20] == 4'h1) begin
-                InternalReg[IntInst[19:16]] = DataBus;
-                nextst = GetInst;
-            end else begin
-                address[15:12] = IntInst[23:20];
-                address[11:0] = IntInst[19:16];
-                DataOut = DataBus;
-                ItsMe = 1;
-                nWrite = 0;
-                nextst = ResultPass;
-            end
-        end
-
-        ResultPass: begin       //finish memory write 
-            nWrite = 1;
-            nRead = 0;
-            nextst = GetInst;
-        end
-        
-        default : begin
-            nextst = Reset;
-            end
+    // Capture data at the end of the state that requested it.
+    case (state)
+      Fetch: begin
+        IntInst <= DataBus[31:0];
+        PC      <= PC + 1'b1;
+      end
+      Src1:
+        Operand <= S1IsReg ? InternalReg[S1[1:0]] : DataBus;
+      Src2:
+        Operand <= S2IsImm ? {248'b0, S2}            // v1 bug: immediate never sent
+                 : S2IsReg ? InternalReg[S2[1:0]]    // v1 bug: register operand lost
+                 :           DataBus;
+      WaitDone:
+        if (DataBus[StDone]) ErrFlags <= ErrFlags | DataBus[3:0];
+      ReadResult:
+        Result <= DataBus;
+      WriteBack:
+        if (DestIsReg) InternalReg[Dest[1:0]] <= Result;
+      default: ;
     endcase
+  end
 end
 
-assign DataBus = (ItsMe && nRead && !nWrite) ? DataOut : 256'bz;
+// ---------------------------------------------------------------------------
+// Combinational block: next state and bus control
+// ---------------------------------------------------------------------------
+always_comb begin
+  // Defaults: stay in this state, bus idle. Every signal gets a value on
+  // every path, so no latches.
+  next    = state;
+  address = {IdleUnit, 12'h000};
+  nRead   = 1'b1;
+  nWrite  = 1'b1;
+  drive   = 1'b0;
+
+  case (state)
+    Fetch: begin
+      address = {4'(InstrMemEn), 8'h00, PC};
+      nRead   = 1'b0;
+      next    = Decode;
+    end
+
+    Decode:
+      if (OpC == Stop) next = Halt;
+      else             next = Src1;
+
+    Src1: begin
+      if (!S1IsReg) begin                       // memory operand: read it
+        address = {S1[7:4], 8'h00, S1[3:0]};
+        nRead   = 1'b0;
+      end
+      next = WrSrc1;
+    end
+
+    WrSrc1: begin
+      address = {Alu, 12'(ALU_Source1)};
+      nWrite  = 1'b0;
+      drive   = 1'b1;
+      next    = Src2;
+    end
+
+    Src2: begin
+      if (!S2IsImm && !S2IsReg) begin           // memory operand: read it
+        address = {S2[7:4], 8'h00, S2[3:0]};
+        nRead   = 1'b0;
+      end
+      next = WrSrc2;
+    end
+
+    WrSrc2: begin
+      address = {Alu, 12'(ALU_Source2)};
+      nWrite  = 1'b0;
+      drive   = 1'b1;
+      next    = Start;
+    end
+
+    Start: begin                                // write the opcode
+      address = {Alu, 12'(AluStatusIn)};
+      nWrite  = 1'b0;
+      drive   = 1'b1;
+      next    = WaitDone;
+    end
+
+    WaitDone: begin                             // poll status until Done
+      address = {Alu, 12'(AluStatusOut)};
+      nRead   = 1'b0;
+      if (DataBus[StDone]) next = ReadResult;
+    end
+
+    ReadResult: begin
+      address = {Alu, 12'(ALU_Result)};
+      nRead   = 1'b0;
+      next    = WriteBack;
+    end
+
+    WriteBack: begin
+      if (!DestIsReg) begin                     // memory destination: write it
+        address = {Dest[7:4], 8'h00, Dest[3:0]};
+        nWrite  = 1'b0;
+        drive   = 1'b1;
+      end
+      next = Fetch;
+    end
+
+    Halt: ;                                     // stay here until reset
+
+    default: next = Fetch;
+  endcase
+end
+
+// ---------------------------------------------------------------------------
+// Drive the bus only when writing
+// ---------------------------------------------------------------------------
+assign DataBus = !drive              ? 256'bz
+               : (state == Start)     ? {248'b0, OpC}
+               : (state == WriteBack) ? Result
+               :                        Operand;
 
 endmodule
-

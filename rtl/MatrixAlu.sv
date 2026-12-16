@@ -1,107 +1,108 @@
 // Townes Brown-Tomas
-
+// Matrix ALU: 4x4 matrices of 16-bit elements, element [i][j] at bits 16*(i*4+j) +: 16.
+//
+// Register map (address[11:0]) - see params.vh:
+//   ALU_Source1 / ALU_Source2  write operands
+//   AluStatusIn                write opcode; the operation completes on that clock edge
+//   AluStatusOut               read status {BadOp, DivZero, Overflow, Done}
+//   ALU_Result                 read result
+//   Overflow_err               read error bits accumulated since reset
+//
+// v2 changes: operands load only on writes; scale-immediate uses source 2 [0][0]
+// (the execution unit sends the immediate there);
+// overflow and unsupported-opcode reporting; bus driven only while read.
 
 module MatrixAlu(Clk, DataBus, address, nRead, nWrite, nReset);
 
 `include "params.vh"
 
-input logic Clk, nReset;
-input logic nRead, nWrite;
-input logic [15:0] address;
-inout logic [255:0] DataBus;
+input  logic         Clk, nReset, nRead, nWrite;
+input  logic [15:0]  address;
+inout  logic [255:0] DataBus;
 
-logic [15:0] matrix1 [3:0][3:0];
-logic [15:0] matrix2 [3:0][3:0];
-logic [15:0] result  [3:0][3:0];
-logic [15:0] immediate;             //for immediate scale
-logic [7:0] opcode;                 //opcode
-logic [255:0] DataOut;              //data to bus
-logic ItsMe;                        //marker
+logic [255:0] A, B, R;          // source 1, source 2, result (packed 4x4)
+logic [3:0]   status, errors;
+logic [255:0] DataOut;
+logic         Selected;
 
-always_ff @(negedge Clk or negedge nReset) begin        //asynch reset
-    if (!nReset) begin
-        ItsMe = 0;              //on reset clear output to 0
-        DataOut = 256'b0;
-    end else if (address[15:12] == AluEn) begin     //when talking to Alu
-        ItsMe = 1;
+assign Selected = (address[15:12] == AluEn);
 
-        case (address[11:0])            //get matrixes from DataBus hwen ALU is started
-            ALU_Source1: begin
-                for (int i = 0; i < 4; i++)
-                    for (int j = 0; j < 4; j++)             //load matrices from bus into matrix 1 
-                        matrix1[i][j] = DataBus[16*(i*4 + j) +: 16];
-                
-            end
+function automatic logic [15:0] el(input logic [255:0] m, input integer i, input integer j);
+  el = m[16*(i*4+j) +: 16];
+endfunction
 
-            ALU_Source2: begin
-                for (int i = 0; i < 4; i++)
-                    for (int j = 0; j < 4; j++)             //load matrices from bus into matrix 2
-                        matrix2[i][j] = DataBus[16*(i*4 + j) +: 16];
-            end
-
-            AluStatusIn: begin
-                opcode = DataBus[7:0];
-                // set result to 0 before beginning
-                for (int i = 0; i < 4; i++)
-                    for (int j = 0; j < 4; j++)
-                        result[i][j] = 0;
-
-                case (opcode)
-                    MMult1 : begin // multiplication
-                        for (int i = 0; i < 4; i++)
-                            for (int j = 0; j < 4; j++)
-                                for (int k = 0; k < 4; k++)
-                                result[i][j] += matrix1[i][k] * matrix2[k][j];
-                    end
-                    MAdd : begin // element wise addition
-                        for (int i = 0; i < 4; i++)
-                            for (int j = 0; j < 4; j++)
-                            result[i][j] = matrix1[i][j] + matrix2[i][j];
-
-                    end
-                    MSub : begin // element wise subtraction
-                        for (int i = 0; i < 4; i++)
-                            for (int j = 0; j < 4; j++)
-                            result[i][j] = matrix1[i][j] - matrix2[i][j];
-                    end
-                    MTranspose : begin // transposition
-                        for (int i = 0; i < 4; i++)
-                            for (int j = 0; j < 4; j++)
-                                result[i][j] = matrix1[j][i];
-                    end
-                    MScale : begin // scale by row 0 column 0 of matrix2
-                        for (int i = 0; i < 4; i++)
-                            for (int j = 0; j < 4; j++)
-                            result[i][j] = matrix1[i][j] * matrix2[0][0];
-                    end
-                    MScaleImm : begin // scale immediate using 8
-                        immediate = 8;
-                        for (int i = 0; i < 4; i++)
-                            for (int j = 0; j < 4; j++)
-                            result[i][j] = matrix1[i][j] * immediate;
-                    end
-                    
-                default: begin      //default output to 0 if opcode isnt recognized
-                    DataOut = 256'b0;
-                      end
-                endcase
-            end
-
-            ALU_Result: begin                   //move result into positions of DataOut
-                for (int i = 0; i < 4; i++)
-                    for (int j = 0; j < 4; j++)
-                    DataOut[16*(i*4 + j) +: 16] = result[i][j];
-            end
-
-            default: begin
-                DataOut = 256'b0;       //default to 0 if unrecognized
-            end
-        endcase
-    end else begin
-        ItsMe = 0;
+// One operation. Returns {bad, ovf, result[255:0]}; ovf is set if any element
+// needed more than 16 bits.
+function automatic logic [257:0] compute(input logic [7:0] op, input logic [255:0] a, input logic [255:0] b);
+  logic [255:0] r;
+  logic [33:0]  acc;
+  logic         ovf, bad;
+  integer rows, inner, cols;
+  r = '0; ovf = 0; bad = 0;
+  case (op)
+    MMult1: begin
+      rows  = (op == MMult3) ? 2 : 4;
+      inner = (op == MMult2) ? 2 : 4;
+      cols  = (op == MMult3) ? 2 : 4;
+      for (int i = 0; i < 4; i++)
+        for (int j = 0; j < 4; j++)
+          if (i < rows && j < cols) begin
+            acc = '0;
+            for (int k = 0; k < 4; k++)
+              if (k < inner) acc = acc + 34'(el(a, i, k)) * 34'(el(b, k, j));
+            r[16*(i*4+j) +: 16] = acc[15:0];
+            ovf = ovf | (|acc[33:16]);
+          end
     end
+    MAdd, MSub, MTranspose, MScale, MScaleImm: begin
+      for (int i = 0; i < 4; i++)
+        for (int j = 0; j < 4; j++) begin
+          case (op)
+            MAdd:       acc = 34'(el(a, i, j)) + 34'(el(b, i, j));
+            MSub:       acc = {18'b0, el(a, i, j)} - {18'b0, el(b, i, j)};
+            MTranspose: acc = {18'b0, el(a, j, i)};
+            default:    acc = 34'(el(a, i, j)) * 34'(el(b, 0, 0));   // MScale and MScaleImm
+          endcase
+          r[16*(i*4+j) +: 16] = acc[15:0];
+          ovf = ovf | (|acc[33:16]);
+        end
+    end
+    default: bad = 1;
+  endcase
+  compute = {bad, ovf, r};
+endfunction
+
+always_ff @(negedge Clk or negedge nReset) begin
+  if (!nReset) begin
+    A <= '0; B <= '0; R <= '0;
+    status <= '0; errors <= '0; DataOut <= '0;
+  end
+  else if (Selected) begin
+    if (!nWrite) begin
+      case (address[11:0])
+        ALU_Source1: begin A <= DataBus; status[StDone] <= 1'b0; end
+        ALU_Source2: begin B <= DataBus; status[StDone] <= 1'b0; end
+        AluStatusIn: begin
+          logic [257:0] out;
+          out = compute(DataBus[7:0], A, B);
+          R      <= out[255:0];
+          status <= {out[257], 1'b0, out[256], 1'b1};
+          errors <= errors | {out[257], 1'b0, out[256], 1'b0};
+        end
+        default: ;
+      endcase
+    end
+    if (!nRead) begin
+      case (address[11:0])
+        ALU_Result:   DataOut <= R;
+        AluStatusOut: DataOut <= {252'b0, status};
+        Overflow_err: DataOut <= {252'b0, errors};
+        default:      DataOut <= '0;
+      endcase
+    end
+  end
 end
 
-assign DataBus = (ItsMe && nRead && nWrite) ? DataOut : 256'bz;
+assign DataBus = (Selected && !nRead) ? DataOut : 256'bz;
 
 endmodule

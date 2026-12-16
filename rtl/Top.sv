@@ -1,7 +1,7 @@
 
 // Mark W. Welker
 // HDL 4321 Spring 2023
-// Matrix addition assignment top module
+// Course-provided top module (v2: 32-bit instruction port, ends with $finish)
 //
 // Main memory MUST be allocated in the mainmemory module as per teh next line.
 //  logic [255:0]MainMemory[12]; // this is the physical memory
@@ -17,7 +17,7 @@ logic [15:0] address;
 
 logic Fail;
 
-InstructionMemory  U1(Clk,DataBus, address, nRead,nReset);
+InstructionMemory  U1(Clk,DataBus[31:0], address, nRead,nReset);
 
 MainMemory  U2(Clk,DataBus, address, nRead,nWrite, nReset);
 
@@ -121,6 +121,7 @@ begin
         $display(" Project PASSED memory check");
         $display("********************************************");
         end
+        $finish;   // v2: the engine halts instead of calling $stop
         
         end
 

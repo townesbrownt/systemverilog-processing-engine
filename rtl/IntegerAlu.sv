@@ -1,85 +1,64 @@
 // Townes Brown-Tomas
-
-
+// Integer ALU: 16-bit unsigned add, subtract, multiply, divide on the low 16 bits
+// of each operand. Same register map and status bits as the matrix ALU.
+//
+// v2 changes: operands load only on writes; overflow / borrow / divide-by-zero /
+// unsupported-opcode reporting; bus driven only while read.
 
 module IntegerAlu(Clk, DataBus, address, nRead, nWrite, nReset);
 
 `include "params.vh"
 
-input logic Clk, nReset;
-input logic nRead, nWrite;
-input logic [15:0] address;
-inout logic [255:0] DataBus;
+input  logic         Clk, nReset, nRead, nWrite;
+input  logic [15:0]  address;
+inout  logic [255:0] DataBus;
 
-logic ItsMe;
-logic [15:0] src1, src2, result;
-logic [7:0] OpC;
+logic [15:0]  src1, src2, result;
+logic [3:0]   status, errors;
 logic [255:0] DataOut;
+logic         Selected;
 
-// Internal state tracking
-logic [15:0] alu_status;
+assign Selected = (address[15:12] == IntAlu);
 
 always_ff @(negedge Clk or negedge nReset) begin
-    if (!nReset) begin
-        ItsMe = 0;
-        src1 = 16'b0;
-        src2 = 16'b0;           //reset sets all internal states to 0
-        result = 16'b0;
-        OpC = 8'b0;
-        DataOut = 256'b0;
-        alu_status = 16'b0;
-    end else begin
-        if (address[15:12] == IntAlu) begin     //when talking to integer ALU
-            ItsMe = 1;
-
-            case (address[11:0])       
-                ALU_Source1: begin      //write bus to source1
-                    if (!nWrite) begin
-                        src1 = DataBus[15:0];
-                    end
-                end
-                ALU_Source2: begin      //write bus to source2
-                    if (!nWrite) begin
-                        src2 = DataBus[15:0];
-                    end
-                end
-                AluStatusIn: begin
-                    if (!nWrite) begin
-                        OpC = DataBus[7:0];         //read opcode
-                                                     // Perform opcode
-                        case (DataBus[7:0])
-                            Iadd: result = src1 + src2; //add
-                            Isub: result = src1 - src2; //sub
-                            Imult: result = src1 * src2;//multiply
-                            Idiv: result = (src2 != 0) ? src1 / src2 : 16'b0; ///first check if source 2 is 0 if not divide.
-                            default: result = 16'b0;    //otherwise result 0
-                        endcase
-                        alu_status = 16'h0001; // alu ready
-                    end
-                end
-                ALU_Result: begin
-                    if (nRead && nWrite) begin  //result in the lower 16 bits and rest is 0
-                        DataOut = {240'b0, result};
-                    end
-                end
-                AluStatusOut: begin
-                    if (nRead && nWrite) begin
-                        DataOut = {240'b0, alu_status}; //lower 16 bits result and rest 0
-                        alu_status = 16'h0000; // clear after read
-                    end
-                end
-                default: begin
-                    //nothing
-                end
-            endcase
-
-        end else begin
-            ItsMe = 0;
+  if (!nReset) begin
+    src1 <= '0; src2 <= '0; result <= '0;
+    status <= '0; errors <= '0; DataOut <= '0;
+  end
+  else if (Selected) begin
+    if (!nWrite) begin
+      case (address[11:0])
+        ALU_Source1: begin src1 <= DataBus[15:0]; status[StDone] <= 1'b0; end
+        ALU_Source2: begin src2 <= DataBus[15:0]; status[StDone] <= 1'b0; end
+        AluStatusIn: begin
+          logic [31:0] wide;
+          logic ovf, dz, bad;
+          ovf = 0; dz = 0; bad = 0; wide = '0;
+          case (DataBus[7:0])
+            Iadd:  begin wide = 32'(src1) + 32'(src2); ovf = |wide[31:16]; end
+            Isub:  begin wide = {16'b0, src1 - src2}; ovf = (src2 > src1); end  // borrow
+            Imult: begin wide = 32'(src1) * 32'(src2); ovf = |wide[31:16]; end
+            Idiv:  if (src2 == 0) dz = 1; else wide = {16'b0, src1 / src2};
+            default: bad = 1;
+          endcase
+          result <= wide[15:0];
+          status <= {bad, dz, ovf, 1'b1};
+          errors <= errors | {bad, dz, ovf, 1'b0};
         end
+        default: ;
+      endcase
     end
+    if (!nRead) begin
+      case (address[11:0])
+        ALU_Result:   DataOut <= {240'b0, result};
+        AluStatusOut: DataOut <= {252'b0, status};
+        Overflow_err: DataOut <= {252'b0, errors};
+        default:      DataOut <= '0;
+      endcase
+    end
+  end
 end
 
-assign DataBus = (ItsMe && nWrite && nRead) ? DataOut : 256'bz;
-
+assign DataBus = (Selected && !nRead) ? DataOut : 256'bz;
 
 endmodule

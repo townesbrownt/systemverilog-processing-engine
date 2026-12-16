@@ -1,0 +1,6 @@
+build/
+tests/
+*.vcd
+*.wdb
+.Xil/
+__pycache__/

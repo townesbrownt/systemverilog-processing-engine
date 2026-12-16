@@ -62,6 +62,18 @@ def main(root):
     for name, prog in T.items():
         write_test(root, name, prog)
 
+    # 5b. Divider edge cases (v3 multi-cycle divider): mem[n] low 16 bits.
+    div_mem = [0xFFFF, 3, 1, 0x8000, 0x1234, 0x1234, 7, 0xFFFE] + [0] * 6
+    write_test(root, "div_edge_cases", [
+        inst("Idiv", 0x08, 0x00, 0x01),          # 0xFFFF / 3
+        inst("Idiv", 0x09, 0x00, 0x02),          # 0xFFFF / 1
+        inst("Idiv", 0x0A, 0x02, 0x03),          # 1 / 0x8000 -> 0
+        inst("Idiv", 0x0B, 0x04, 0x05),          # x / x -> 1
+        inst("Idiv", 0x0C, 0x07, 0x06),          # 0xFFFE / 7
+        inst("Idiv", 0x0D, 0x00, 0x00),          # 0xFFFF / 0xFFFF
+        inst("Idiv", 0x10, 0x00, 0x09),          # 0xFFFF / mem9 (result of step 2)
+        STOP], div_mem)
+
     # 6. Random programs over random data (fixed seed so runs are repeatable).
     rng = random.Random(4353)
     ops = [o for o in OP if o != "Stop"]
@@ -75,7 +87,7 @@ def main(root):
             prog.append(inst(op, operand(), operand(), s2))
         write_test(root, f"random_{n:02d}", prog + [STOP], mem)
 
-    print(f"wrote {len(T) + 25} tests to {root}/")
+    print(f"wrote {len(T) + 26} tests to {root}/")
 
 
 if __name__ == "__main__":

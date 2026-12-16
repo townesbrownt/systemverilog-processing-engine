@@ -24,6 +24,8 @@ place_design
 route_design
 report_utilization    -file $out/utilization.rpt
 report_timing_summary -file $out/timing_summary.rpt -max_paths 5
+# Worst path into each distinct endpoint, so paths other than the single slowest show up
+report_timing -max_paths 40 -nworst 1 -unique_pins -sort_by group -file $out/timing_paths.rpt
 report_utilization -hierarchical -file $out/utilization_by_module.rpt
 
 puts "\nReports written to $out/"
@@ -37,3 +39,10 @@ set lines [split [read $fh] "\n"]
 close $fh
 set i [lsearch -regexp $lines {^\s+WNS\(ns\)}]
 if {$i >= 0} { puts [join [lrange $lines $i [expr {$i + 2}]] "\n"] }
+# Max clock: scale the worst path's delay by period/requirement, which also
+# handles half-cycle (rising-to-falling edge) paths.
+set p   [get_timing_paths -max_paths 1 -nworst 1 -setup]
+set wns [get_property SLACK $p]
+set req [get_property REQUIREMENT $p]
+set need [expr {($req - $wns) * 10.0 / $req}]
+puts [format "Worst setup slack %.3f ns on a %.1f ns path -> estimated max clock %.1f MHz" $wns $req [expr {1000.0 / $need}]]

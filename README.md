@@ -137,7 +137,7 @@ The matrix multiply uses 80 of the part's 90 DSP slices because all 64 products 
 
 ## Credits
 
-The instruction memory, main memory, top-level checker and clock/reset modules, along with the bus and instruction format, were provided by the course (Mark W. Welker). Thanks to Justin for debugging help on v1; ChatGPT was also used for troubleshooting on v1.
+The instruction memory, main memory, top-level checker and clock/reset modules, along with the bus and instruction format, were provided by the course (Mark W. Welker). Thanks to Justin for debugging help on v1.
 
 ## Tools
 
